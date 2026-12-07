@@ -296,6 +296,16 @@ function desk.onUsbAdded(st, now, isMatch)
   return "schedule"
 end
 
+-- Per USB event: wake = wake this Mac's display (every KVM arrival, so the
+-- monitor finds a picture before it falls back to the other input);
+-- schedule = run the debounced Spotify handoff.
+function desk.usbActions(st, ev, now, kvmDevices)
+  if ev.eventType ~= "added" or not desk.matchesKvm(ev, kvmDevices) then
+    return { wake = false, schedule = false }
+  end
+  return { wake = true, schedule = desk.onUsbAdded(st, now, true) == "schedule" }
+end
+
 local state = { cfg = nil, ddc = nil, hotkeys = {}, timers = {} }
 desk._state = state  -- exposed for tests
 
@@ -414,11 +424,9 @@ function desk.start(cfg)
   if state.usb then state.usb:stop() end
   state.trigger = desk.triggerState(hs.timer.secondsSinceEpoch())
   state.usb = hs.usb.watcher.new(function(ev)
-    if ev.eventType ~= "added" then return end
-    local now = hs.timer.secondsSinceEpoch()
-    if desk.onUsbAdded(state.trigger, now, desk.matchesKvm(ev, cfg.kvmDevices)) == "schedule" then
-      desk.later(DELAY, function() desk.musicHere(false) end)
-    end
+    local act = desk.usbActions(state.trigger, ev, hs.timer.secondsSinceEpoch(), cfg.kvmDevices)
+    if act.wake then hs.caffeinate.declareUserActivity() end
+    if act.schedule then desk.later(DELAY, function() desk.musicHere(false) end) end
   end):start()
   return desk
 end

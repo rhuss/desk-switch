@@ -271,6 +271,22 @@ impl.pending[1].fn()
 kept = 0; for _ in pairs(desk._state.timers) do kept = kept + 1 end
 eq(fired and kept, 0, "timer released after firing")
 
+-- usbActions: wake on every KVM arrival, schedule the music handoff debounced
+local st2 = desk.triggerState(2000)
+local uhk = { eventType = "added", vendorID = 14248, productID = 1 }
+local a1 = desk.usbActions(st2, uhk, 2005, cfg.kvmDevices)
+eq(a1.wake, true, "wake even in the start grace")
+eq(a1.schedule, false, "no handoff in the start grace")
+local a2 = desk.usbActions(st2, uhk, 2020, cfg.kvmDevices)
+eq(a2.wake and a2.schedule, true, "first arrival: wake and schedule")
+local a3 = desk.usbActions(st2, uhk, 2021, cfg.kvmDevices)
+eq(a3.wake, true, "burst: still wake")
+eq(a3.schedule, false, "burst: no second handoff")
+local a4 = desk.usbActions(st2, { eventType = "removed", vendorID = 14248, productID = 1 }, 2050, cfg.kvmDevices)
+eq(a4.wake or a4.schedule, false, "removal: nothing")
+local a5 = desk.usbActions(st2, { eventType = "added", vendorID = 1578, productID = 16642 }, 2060, cfg.kvmDevices)
+eq(a5.wake or a5.schedule, false, "other device: nothing")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result
