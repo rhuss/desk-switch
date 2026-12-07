@@ -70,6 +70,49 @@ eq(#sw, 1, "switch: one step")
 stepEq(sw[1], 0x60, 0x11, 0, "switch step")
 eq(desk.switchPlan(true, cfg), "alert", "switch refuses in PBP")
 
+-- runPlan with a fake monitor
+local function fakeDdc(opts)
+  opts = opts or {}
+  local f = { values = { [0xA5] = 0, [0x60] = 49 }, writes = {}, lose = opts.lose or {} }
+  function f.set(vcp, value, cb)
+    f.writes[#f.writes + 1] = { vcp, value }
+    local losing = f.lose[vcp] or 0
+    if losing > 0 then f.lose[vcp] = losing - 1 else f.values[vcp] = value end
+    cb(not opts.reportFail)
+  end
+  function f.get(vcp, cb) cb(f.values[vcp]) end
+  function f.after(_, fn) fn() end
+  function f.count(vcp)
+    local c = 0
+    for _, w in ipairs(f.writes) do if w[1] == vcp then c = c + 1 end end
+    return c
+  end
+  return f
+end
+local function run(plan, ddc)
+  local result
+  desk.runPlan(plan, ddc, function(ok) result = ok end)
+  return result
+end
+
+local d1 = fakeDdc()
+eq(run(desk.pbpPlan(0, cfg), d1), true, "PBP on succeeds")
+eq(d1.values[0xA5], 512, "PBP on: A5 is 512")
+eq(d1.values[0x60], 4401, "PBP on: inputs are 0x1131")
+
+local d2 = fakeDdc({ lose = { [0x60] = 1 } })
+eq(run(desk.pbpPlan(0, cfg), d2), true, "lost first 0x60 write: retry fixes it")
+eq(d2.values[0x60], 4401, "lost first write: final inputs")
+eq(d2.count(0x60), 2, "lost first write: exactly two 0x60 writes")
+
+local d3 = fakeDdc({ lose = { [0x60] = 99 } })
+eq(run(desk.pbpPlan(0, cfg), d3), false, "every 0x60 write lost: fails")
+eq(d3.count(0x60), 2, "every write lost: no third attempt")
+
+local d4 = fakeDdc({ reportFail = true })
+eq(run(desk.switchPlan(false, cfg), d4), true, "write reports Failed. but took effect")
+eq(d4.values[0x60], 0x11, "switch landed on the other input")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result
