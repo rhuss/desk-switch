@@ -193,6 +193,84 @@ eq(run(desk.pbpPlan(0, cfgT), d5), true, "PBP on via pirx succeeds")
 eq(d5.values[0x60], 4401, "final inputs stay 0x1131")
 eq(d5.count(0x60), 2, "no rewrite of the intermediate 0x31")
 
+-- I2: switch with an unreadable PBP state
+eq(desk.switchPlan(nil, cfg), "unknown", "switch: PBP state unknown")
+
+-- musicHere with fakes (I1, I3)
+local function fakeSpotify(player, devices, putStatus, refreshFails)
+  local sp = { calls = {} }
+  sp.tokens = { get = function(cb) cb("tok") end, refresh = function(cb) cb(not refreshFails and "tok2" or nil) end, login = function() end }
+  sp.http = { request = function(method, url, headers, body, cb)
+    sp.calls[#sp.calls + 1] = method .. " " .. url:gsub("https://api.spotify.com", "")
+    if url:find("/devices") then return cb(200, devices) end
+    if method == "PUT" then return cb(putStatus or 204, nil) end
+    if type(player) == "number" then return cb(player, nil) end
+    return cb(player and 200 or 204, player)
+  end }
+  return sp
+end
+local function withState(cfgX, ddcValuesSeq, sp)
+  local reads = { [0xA5] = 0, [0x60] = 0 }
+  local alerts = {}
+  local ddc = {
+    get = function(vcp, cb)
+      reads[vcp] = reads[vcp] + 1
+      local seq = ddcValuesSeq[vcp]
+      cb(seq[math.min(reads[vcp], #seq)])
+    end,
+    set = function(_, _, cb) cb(true) end,
+    after = function(_, fn) fn() end,
+  }
+  desk._state.cfg, desk._state.ddc, desk._state.http, desk._state.tokens = cfgX, ddc, sp.http, sp.tokens
+  desk._alert = function(msg) alerts[#alerts + 1] = msg end
+  return alerts
+end
+local function transferred(sp)
+  for _, c in ipairs(sp.calls) do if c == "PUT /v1/me/player" then return true end end
+  return false
+end
+local devs = { devices = { { id = "here", name = "pirx" }, { id = "there", name = "trurl" } } }
+
+local sp1 = fakeSpotify(player("trurl", true), devs)
+withState(cfg, { [0xA5] = { 0, 0 }, [0x60] = { 0x31 } }, sp1)
+desk.musicHere(false)
+eq(transferred(sp1), true, "auto: full screen twice, my input, other plays -> transfer")
+
+local sp2 = fakeSpotify(player("trurl", true), devs)
+withState(cfg, { [0xA5] = { 0, 512 }, [0x60] = { 0x31 } }, sp2)
+desk.musicHere(false)
+eq(transferred(sp2), false, "auto: PBP started during the wait -> no transfer (I1)")
+
+local sp3 = fakeSpotify(player("trurl", true), devs)
+withState(cfg, { [0xA5] = { 0, 0 }, [0x60] = { 0x11 } }, sp3)
+desk.musicHere(false)
+eq(transferred(sp3), false, "auto: monitor shows the other input -> no transfer (I1)")
+
+local sp4 = fakeSpotify(401, devs, nil, true)
+local al4 = withState(cfg, { [0xA5] = { 0, 0 }, [0x60] = { 0x31 } }, sp4)
+desk.musicHere(false)
+eq(#al4 >= 1 and al4[#al4]:find("401") ~= nil, true, "auto: 401 after refresh is reported (I3)")
+
+local sp5 = fakeSpotify(player("trurl", true), devs, 500)
+local al5 = withState(cfg, { [0xA5] = { 0, 0 }, [0x60] = { 0x31 } }, sp5)
+desk.musicHere(false)
+eq(#al5 >= 1 and al5[#al5]:find("500") ~= nil, true, "auto: failed transfer is reported (I3)")
+
+local sp6 = fakeSpotify(player("trurl", false), devs)
+local al6 = withState(cfg, { [0xA5] = { 0, 0 }, [0x60] = { 0x31 } }, sp6)
+desk.musicHere(false)
+eq(#al6, 0, "auto: paused music stays quiet")
+
+-- I3: pending timers are kept until they fire
+local fired, impl = false, { pending = {} }
+function impl.doAfter(sec, fn) local t = { fn = fn }; impl.pending[#impl.pending + 1] = t; return t end
+desk.later(3, function() fired = true end, impl)
+local kept = 0; for _ in pairs(desk._state.timers) do kept = kept + 1 end
+eq(kept, 1, "timer kept while pending")
+impl.pending[1].fn()
+kept = 0; for _ in pairs(desk._state.timers) do kept = kept + 1 end
+eq(fired and kept, 0, "timer released after firing")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result

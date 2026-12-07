@@ -57,6 +57,7 @@ function desk.pbpPlan(a5, cfg)
 end
 
 function desk.switchPlan(pbpOn, cfg)
+  if pbpOn == nil then return "unknown" end
   if pbpOn then return "alert" end
   return { { VCP_INPUT, cfg.otherInput, 0 } }
 end
@@ -111,7 +112,7 @@ function desk.ddcAdapter(display)
         { "get", "-nameLike=" .. display, "-ddc", vcpArg(vcp) }):start()
     end,
     after = function(sec, fn)
-      if sec and sec > 0 then hs.timer.doAfter(sec, fn) else fn() end
+      if sec and sec > 0 then desk.later(sec, fn) else fn() end
     end,
   }
 end
@@ -252,7 +253,7 @@ function desk.tokenStore(cfg)
       end
       tokenRequest({ grant_type = "authorization_code", code = code, redirect_uri = redirect,
         client_id = sp.clientId, code_verifier = verifier }, function(token)
-        hs.timer.doAfter(1, function() server:stop(); store.server = nil end)
+        desk.later(1, function() server:stop(); store.server = nil end)
         if done then done(token ~= nil) end
       end)
       return "Spotify is connected to desk-switch. You can close this tab.", 200, {}
@@ -295,19 +296,43 @@ function desk.onUsbAdded(st, now, isMatch)
   return "schedule"
 end
 
-local state = { cfg = nil, ddc = nil, hotkeys = {} }
+local state = { cfg = nil, ddc = nil, hotkeys = {}, timers = {} }
+desk._state = state  -- exposed for tests
 
-local function alert(msg) if hs and hs.alert then hs.alert.show(msg, 2) end end
+-- Alerts go through desk._alert so tests can capture them.
+function desk._alert(msg) if hs and hs.alert then hs.alert.show(msg, 2) end end
+local function alert(msg) desk._alert(msg) end
+
+-- hs.timer.doAfter, but the timer is kept referenced until it fires, so the
+-- garbage collector cannot stop a pending timer. impl defaults to hs.timer.
+function desk.later(sec, fn, impl)
+  impl = impl or hs.timer
+  local t
+  t = impl.doAfter(sec, function()
+    state.timers[t] = nil
+    fn()
+  end)
+  state.timers[t] = true
+  return t
+end
 
 -- Hotkey: switch to the other Mac (full screen only)
 function desk.switch()
   local cfg, ddc = state.cfg, state.ddc
-  ddc.get(VCP_PXP, function(a5)
-    local plan = desk.switchPlan(a5 ~= nil and a5 ~= 0, cfg)
+  local function go(a5)
+    local pbpOn = nil
+    if a5 ~= nil then pbpOn = (a5 ~= 0) end
+    local plan = desk.switchPlan(pbpOn, cfg)
+    if plan == "unknown" then return alert("Could not read the monitor state") end
     if plan == "alert" then return alert("PBP: move the keyboard with double Shift") end
     desk.runPlan(plan, ddc, function(ok, details)
       if not ok then alert("Switch failed: " .. details) end
     end)
+  end
+  -- one retry: DDC reads fail transiently
+  ddc.get(VCP_PXP, function(a5)
+    if a5 ~= nil then return go(a5) end
+    ddc.get(VCP_PXP, go)
   end)
 end
 
@@ -339,7 +364,7 @@ function desk.musicHere(manual)
         end
         return alert("Spotify not connected, press ⌃⌥⌘S")
       end
-      if status ~= 200 and status ~= 204 then return say("Spotify error " .. tostring(status)) end
+      if status ~= 200 and status ~= 204 then return alert("Spotify error " .. tostring(status)) end
       if desk.decideHandoff(status == 200 and player or nil, cfg, manual, pbpOn) == "none" then
         if not player or not player.is_playing then return say("Nothing is playing") end
         return say("Music is already here")
@@ -350,15 +375,27 @@ function desk.musicHere(manual)
         desk.spotifyCall("PUT", "/v1/me/player", { device_ids = { id }, play = true }, http, tokens,
           function(s)
             if s == 200 or s == 202 or s == 204 then alert("Music moved to " .. cfg.me)
-            else say("Spotify transfer failed (" .. tostring(s) .. ")") end
+            else alert("Spotify transfer failed (" .. tostring(s) .. ")") end
           end)
       end)
     end)
   end
   if manual then return proceed(nil) end
-  state.ddc.get(VCP_PXP, function(a5)
-    if a5 == nil then return proceed(nil) end  -- unknown blocks the automatic path
-    proceed(a5 ~= 0)
+  -- Automatic path: act only on a real full-screen switch to this Mac. Check
+  -- PBP twice (a PBP start via pbpStartFrom passes through full screen for a
+  -- few seconds) and check that this Mac's input is on screen.
+  local ddc = state.ddc
+  ddc.get(VCP_PXP, function(a5)
+    if a5 ~= 0 then return end
+    ddc.after(5, function()
+      ddc.get(VCP_PXP, function(again)
+        if again ~= 0 then return end
+        ddc.get(VCP_INPUT, function(input)
+          if input ~= cfg.myInput then return end
+          proceed(false)
+        end)
+      end)
+    end)
   end)
 end
 
@@ -380,7 +417,7 @@ function desk.start(cfg)
     if ev.eventType ~= "added" then return end
     local now = hs.timer.secondsSinceEpoch()
     if desk.onUsbAdded(state.trigger, now, desk.matchesKvm(ev, cfg.kvmDevices)) == "schedule" then
-      hs.timer.doAfter(DELAY, function() desk.musicHere(false) end)
+      desk.later(DELAY, function() desk.musicHere(false) end)
     end
   end):start()
   return desk
