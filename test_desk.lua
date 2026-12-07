@@ -1,0 +1,75 @@
+-- Tests for desk.lua. Run with a standalone Lua from the repo:
+--   lua test_desk.lua
+-- or inside Hammerspoon:
+--   hs -c 'return dofile(os.getenv("HOME").."/.hammerspoon/desk-switch/test_desk.lua")'
+local here = (arg and arg[0] and arg[0]:match("^(.*)/")) or "."
+if not (arg and arg[0]) then here = os.getenv("HOME") .. "/.hammerspoon/desk-switch" end
+package.path = here .. "/?.lua;" .. package.path
+package.loaded.desk = nil
+local desk = require("desk")
+
+local n = 0
+local function eq(got, want, what)
+  if got ~= want then
+    error(string.format("FAIL %s: got %s, want %s", what, tostring(got), tostring(want)), 2)
+  end
+  n = n + 1
+end
+local function stepEq(step, vcp, value, wait, what)
+  eq(step and step[1], vcp, what .. " vcp")
+  eq(step and step[2], value, what .. " value")
+  eq(step and step[3], wait, what .. " wait")
+end
+
+local cfg = {
+  me = "pirx", myInput = 0x31, otherInput = 0x11, display = "P40w",
+  spotify = { myDevice = "pirx", otherDevice = "trurl" },
+  kvmDevices = { { vendor = 14248, product = 1 }, { vendor = 1133 } },
+}
+local function player(name, playing) return { is_playing = playing, device = { name = name } } end
+
+-- decideHandoff: automatic path
+eq(desk.decideHandoff(nil, cfg, false, false), "none", "204 / no active device")
+eq(desk.decideHandoff(player("trurl", true), cfg, false, false), "transfer", "other Mac playing, full screen")
+eq(desk.decideHandoff(player("trurl", true), cfg, false, true), "none", "other Mac playing, PBP on")
+eq(desk.decideHandoff(player("trurl", true), cfg, false, nil), "none", "other Mac playing, PBP unknown")
+eq(desk.decideHandoff(player("trurl", false), cfg, false, false), "none", "other Mac paused")
+eq(desk.decideHandoff(player("Phone", true), cfg, false, false), "none", "phone playing, automatic")
+eq(desk.decideHandoff(player("pirx", true), cfg, false, false), "none", "already playing here")
+-- decideHandoff: manual path
+eq(desk.decideHandoff(player("Phone", true), cfg, true, nil), "transfer", "manual from phone")
+eq(desk.decideHandoff(player("Phone", false), cfg, true, nil), "none", "manual, phone paused")
+eq(desk.decideHandoff(player("pirx", true), cfg, true, nil), "none", "manual, already here")
+eq(desk.decideHandoff(nil, cfg, true, nil), "none", "manual, nothing active")
+
+-- findDeviceId
+local devices = { devices = { { id = "a", name = "trurl" }, { id = "b", name = "pirx" } } }
+eq(desk.findDeviceId(devices, "pirx"), "b", "find pirx")
+eq(desk.findDeviceId(devices, "Phone"), nil, "unknown device")
+eq(desk.findDeviceId(nil, "pirx"), nil, "no device list")
+
+-- matchesKvm
+eq(desk.matchesKvm({ vendorID = 14248, productID = 1 }, cfg.kvmDevices), true, "UHK")
+eq(desk.matchesKvm({ vendorID = 1133, productID = 50504 }, cfg.kvmDevices), true, "Logitech receiver, vendor-only entry")
+eq(desk.matchesKvm({ vendorID = 1578, productID = 16642 }, cfg.kvmDevices), false, "other mouse")
+eq(desk.matchesKvm({ vendorID = 14248, productID = 2 }, cfg.kvmDevices), false, "UHK vendor, other product")
+
+-- pbpPlan
+local on = desk.pbpPlan(0, cfg)
+eq(#on, 2, "PBP on: two steps")
+stepEq(on[1], 0xA5, 512, 2, "PBP on step 1")
+stepEq(on[2], 0x60, 4401, 0, "PBP on step 2")
+local off = desk.pbpPlan(512, cfg)
+eq(#off, 2, "PBP off: two steps")
+stepEq(off[1], 0x60, 0x31, 2, "PBP off step 1")
+stepEq(off[2], 0xA5, 0, 0, "PBP off step 2")
+
+-- switchPlan
+local sw = desk.switchPlan(false, cfg)
+eq(#sw, 1, "switch: one step")
+stepEq(sw[1], 0x60, 0x11, 0, "switch step")
+eq(desk.switchPlan(true, cfg), "alert", "switch refuses in PBP")
+
+local result = "ok " .. n
+if arg and arg[0] then print(result) end
+return result
