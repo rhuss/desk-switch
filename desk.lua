@@ -104,6 +104,156 @@ function desk.ddcAdapter(display)
   }
 end
 
+-- ---------------------------------------------------------------- Spotify
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+-- base64url without padding (RFC 4648 section 5)
+function desk.base64url(bytes)
+  local out = {}
+  for i = 1, #bytes, 3 do
+    local a, b, c = bytes:byte(i, i + 2)
+    local n = (a << 16) | ((b or 0) << 8) | (c or 0)
+    local chars = 2 + (b and 1 or 0) + (c and 1 or 0)
+    for k = 1, chars do
+      local idx = (n >> (18 - 6 * (k - 1))) & 63
+      out[#out + 1] = B64:sub(idx + 1, idx + 1)
+    end
+  end
+  return table.concat(out)
+end
+
+-- PKCE S256 challenge; sha256 returns raw digest bytes (default hs.hash.bSHA256)
+function desk.pkceChallenge(verifier, sha256)
+  sha256 = sha256 or hs.hash.bSHA256
+  return desk.base64url(sha256(verifier))
+end
+
+local API = "https://api.spotify.com"
+local ACCOUNTS = "https://accounts.spotify.com"
+
+-- Calls the Web API with the current access token; on 401 refreshes once and
+-- retries once. cb(status, decoded) where decoded is nil for empty bodies.
+function desk.spotifyCall(method, path, body, http, tokens, cb)
+  local function send(token, after)
+    http.request(method, API .. path,
+      { Authorization = "Bearer " .. token, ["Content-Type"] = "application/json" }, body, after)
+  end
+  tokens.get(function(token)
+    if not token then return cb(nil, nil) end
+    send(token, function(status, decoded)
+      if status ~= 401 then return cb(status, decoded) end
+      tokens.refresh(function(fresh)
+        if not fresh then return cb(401, nil) end
+        send(fresh, cb)
+      end)
+    end)
+  end)
+end
+
+-- hs.http adapter: request(method, url, headers, body, cb(status, decoded))
+function desk.httpAdapter()
+  return {
+    request = function(method, url, headers, body, cb)
+      if type(body) == "table" then body = hs.json.encode(body) end
+      hs.http.doAsyncRequest(url, method, body, headers, function(status, text)
+        local decoded = (text and #text > 0) and hs.json.decode(text) or nil
+        cb(status, decoded)
+      end)
+    end,
+  }
+end
+
+local function urlencode(s)
+  return (tostring(s):gsub("[^%w%-%._~]", function(ch) return string.format("%%%02X", ch:byte()) end))
+end
+
+local function form(t)
+  local parts = {}
+  for k, v in pairs(t) do parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(v) end
+  return table.concat(parts, "&")
+end
+
+local function randomToken(bytes)
+  local f = assert(io.open("/dev/urandom", "rb"))
+  local raw = f:read(bytes); f:close()
+  return desk.base64url(raw)
+end
+
+-- Token store: access token in memory, refresh token in the login keychain
+-- (service "desk-spotify", account cfg.me). get/refresh call cb(token|nil).
+function desk.tokenStore(cfg)
+  local store = { access = nil, expires = 0 }
+  local sp = cfg.spotify
+  local security = "/usr/bin/security"
+
+  local function readRefresh(cb)
+    hs.task.new(security, function(code, out)
+      cb(code == 0 and out:gsub("%s+$", "") or nil)
+    end, { "find-generic-password", "-s", "desk-spotify", "-a", cfg.me, "-w" }):start()
+  end
+
+  local function writeRefresh(token, cb)
+    hs.task.new(security, function() if cb then cb() end end,
+      { "add-generic-password", "-U", "-s", "desk-spotify", "-a", cfg.me, "-w", token }):start()
+  end
+
+  local function tokenRequest(params, cb)
+    hs.http.doAsyncRequest(ACCOUNTS .. "/api/token", "POST", form(params),
+      { ["Content-Type"] = "application/x-www-form-urlencoded" },
+      function(status, text)
+        local t = (status == 200 and text) and hs.json.decode(text) or nil
+        if not t or not t.access_token then return cb(nil) end
+        store.access = t.access_token
+        store.expires = os.time() + (t.expires_in or 3600) - 60
+        if t.refresh_token then writeRefresh(t.refresh_token) end
+        cb(store.access)
+      end)
+  end
+
+  function store.refresh(cb)
+    readRefresh(function(rt)
+      if not rt or rt == "" then return cb(nil) end
+      tokenRequest({ grant_type = "refresh_token", refresh_token = rt, client_id = sp.clientId }, cb)
+    end)
+  end
+
+  function store.get(cb)
+    if store.access and os.time() < store.expires then return cb(store.access) end
+    store.refresh(cb)
+  end
+
+  -- Interactive PKCE login: local callback server plus the browser.
+  function store.login(done)
+    local verifier, stateParam = randomToken(32), randomToken(16)
+    local redirect = "http://127.0.0.1:" .. sp.redirectPort .. "/callback"
+    local server = hs.httpserver.new(false, false)
+    server:setInterface("127.0.0.1")
+    server:setPort(sp.redirectPort)
+    server:setCallback(function(_, path)
+      local code = path:match("[?&]code=([^&]+)")
+      local st = path:match("[?&]state=([^&]+)")
+      if not code or st ~= stateParam then
+        return "Login failed or was cancelled. You can close this tab.", 400, {}
+      end
+      tokenRequest({ grant_type = "authorization_code", code = code, redirect_uri = redirect,
+        client_id = sp.clientId, code_verifier = verifier }, function(token)
+        hs.timer.doAfter(1, function() server:stop() end)
+        if done then done(token ~= nil) end
+      end)
+      return "Spotify is connected to desk-switch. You can close this tab.", 200, {}
+    end)
+    server:start()
+    hs.urlevent.openURL(ACCOUNTS .. "/authorize?" .. form({
+      client_id = sp.clientId, response_type = "code", redirect_uri = redirect,
+      code_challenge_method = "S256", code_challenge = desk.pkceChallenge(verifier),
+      scope = "user-read-playback-state user-modify-playback-state", state = stateParam,
+    }))
+  end
+
+  return store
+end
+
 local state = { cfg = nil, ddc = nil, hotkeys = {} }
 
 local function alert(msg) if hs and hs.alert then hs.alert.show(msg, 2) end end

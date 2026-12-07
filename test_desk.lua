@@ -113,6 +113,59 @@ local d4 = fakeDdc({ reportFail = true })
 eq(run(desk.switchPlan(false, cfg), d4), true, "write reports Failed. but took effect")
 eq(d4.values[0x60], 0x11, "switch landed on the other input")
 
+-- PKCE and base64url
+local function opensslSha256(s)
+  local tmp = os.tmpname()
+  local f = assert(io.open(tmp, "wb")); f:write(s); f:close()
+  local p = assert(io.popen("openssl dgst -sha256 -binary < '" .. tmp .. "'", "r"))
+  local out = p:read("a"); p:close(); os.remove(tmp)
+  return out
+end
+local sha256 = (hs and hs.hash and hs.hash.bSHA256) or opensslSha256
+eq(desk.pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", sha256),
+  "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "RFC 7636 Appendix B challenge")
+eq(desk.base64url(string.char(0xFB, 0xFF, 0xBF)), "-_-_", "base64url swaps + and /")
+eq(desk.base64url("a"), "YQ", "base64url drops padding")
+
+-- spotifyCall: token refresh on 401
+local function fakeHttp(statuses)
+  local h = { requests = {} }
+  function h.request(method, url, headers, body, cb)
+    h.requests[#h.requests + 1] = { method = method, url = url, auth = headers.Authorization }
+    local s = table.remove(statuses, 1)
+    cb(s, s == 200 and { ok = true } or nil)
+  end
+  return h
+end
+local function fakeTokens()
+  local t = { token = "old", refreshes = 0 }
+  function t.get(cb) cb(t.token) end
+  function t.refresh(cb) t.refreshes = t.refreshes + 1; t.token = "new"; cb(t.token) end
+  return t
+end
+local function call(h, t)
+  local status, decoded
+  desk.spotifyCall("GET", "/v1/me/player", nil, h, t, function(s, d) status, decoded = s, d end)
+  return status, decoded
+end
+
+local h1, t1 = fakeHttp({ 401, 200 }), fakeTokens()
+eq(call(h1, t1), 200, "401 then 200: success after refresh")
+eq(t1.refreshes, 1, "401 then 200: one refresh")
+eq(#h1.requests, 2, "401 then 200: two requests")
+eq(h1.requests[2].auth, "Bearer new", "retry carries the new token")
+eq(h1.requests[1].url, "https://api.spotify.com/v1/me/player", "full API URL")
+
+local h2, t2 = fakeHttp({ 401, 401 }), fakeTokens()
+eq(call(h2, t2), 401, "401 twice: gives up")
+eq(t2.refreshes, 1, "401 twice: one refresh only")
+eq(#h2.requests, 2, "401 twice: exactly two requests")
+
+local h3, t3 = fakeHttp({ 204 }), fakeTokens()
+local s3, d3b = call(h3, t3)
+eq(s3, 204, "204 passes through")
+eq(d3b, nil, "204 has no body")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result
