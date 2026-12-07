@@ -8,7 +8,7 @@ return {
     clientId = "<your Spotify developer app client ID>",
     myDevice = "<Spotify device name of this Mac>",
     otherDevice = "<Spotify device name of the other Mac>",
-    redirectPort = 8765,      -- redirect URI: http://127.0.0.1:8765/callback
+    redirectPort = 39517,     -- redirect URI http + 127.0.0.1 + this port + /callback (must match the Spotify app)
   },
   -- USB devices whose arrival means "the KVM switched to this Mac"
   kvmDevices = {

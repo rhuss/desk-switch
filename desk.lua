@@ -227,7 +227,9 @@ function desk.tokenStore(cfg)
   function store.login(done)
     local verifier, stateParam = randomToken(32), randomToken(16)
     local redirect = "http://127.0.0.1:" .. sp.redirectPort .. "/callback"
+    if store.server then store.server:stop() end
     local server = hs.httpserver.new(false, false)
+    store.server = server  -- keep a reference for the whole login, or it gets collected
     server:setInterface("127.0.0.1")
     server:setPort(sp.redirectPort)
     server:setCallback(function(_, path)
@@ -238,12 +240,21 @@ function desk.tokenStore(cfg)
       end
       tokenRequest({ grant_type = "authorization_code", code = code, redirect_uri = redirect,
         client_id = sp.clientId, code_verifier = verifier }, function(token)
-        hs.timer.doAfter(1, function() server:stop() end)
+        hs.timer.doAfter(1, function() server:stop(); store.server = nil end)
         if done then done(token ~= nil) end
       end)
       return "Spotify is connected to desk-switch. You can close this tab.", 200, {}
     end)
     server:start()
+    -- hs.httpserver does not report a failed bind; check that the port is ours.
+    -- (Corgi, for example, binds loopback ports it sees in terminal output.)
+    hs.timer.usleep(300000)
+    local pids = hs.execute("/usr/sbin/lsof -nP -iTCP:" .. sp.redirectPort .. " -sTCP:LISTEN -Fp")
+    if not pids:match("p" .. hs.processInfo.processID .. "\n") then
+      server:stop(); store.server = nil
+      if done then done(false) end
+      return hs.alert.show("Spotify login: port " .. sp.redirectPort .. " is in use by another app; change spotify.redirectPort", 4)
+    end
     hs.urlevent.openURL(ACCOUNTS .. "/authorize?" .. form({
       client_id = sp.clientId, response_type = "code", redirect_uri = redirect,
       code_challenge_method = "S256", code_challenge = desk.pkceChallenge(verifier),
@@ -252,6 +263,24 @@ function desk.tokenStore(cfg)
   end
 
   return store
+end
+
+-- ------------------------------------------------------- handoff trigger
+
+local START_GRACE, DELAY, QUIET = 10, 3, 10
+
+-- Debounce state for USB "added" events; now = seconds (any monotonic clock)
+function desk.triggerState(now)
+  return { startedAt = now, quietUntil = 0 }
+end
+
+-- Returns "schedule" for the first matching device of a KVM switch, else "ignore".
+function desk.onUsbAdded(st, now, isMatch)
+  if not isMatch then return "ignore" end
+  if now < st.startedAt + START_GRACE then return "ignore" end
+  if now < st.quietUntil then return "ignore" end
+  st.quietUntil = now + DELAY + QUIET
+  return "schedule"
 end
 
 local state = { cfg = nil, ddc = nil, hotkeys = {} }
@@ -281,15 +310,65 @@ function desk.pbpToggle()
   end)
 end
 
+-- Moves Spotify playback to this Mac.
+-- manual = true (hotkey): from any other device, alerts on every outcome.
+-- manual = false (KVM switch): only from the other Mac, only full screen, quiet.
+function desk.musicHere(manual)
+  local cfg, http, tokens = state.cfg, state.http, state.tokens
+  local function say(msg) if manual then alert(msg) end end
+  local function proceed(pbpOn)
+    desk.spotifyCall("GET", "/v1/me/player", nil, http, tokens, function(status, player)
+      if status == nil then
+        if manual then
+          alert("Connecting Spotify…")
+          return tokens.login(function(ok) alert(ok and "Spotify connected, press ⌃⌥⌘S again" or "Spotify login failed") end)
+        end
+        return alert("Spotify not connected, press ⌃⌥⌘S")
+      end
+      if status ~= 200 and status ~= 204 then return say("Spotify error " .. tostring(status)) end
+      if desk.decideHandoff(status == 200 and player or nil, cfg, manual, pbpOn) == "none" then
+        if not player or not player.is_playing then return say("Nothing is playing") end
+        return say("Music is already here")
+      end
+      desk.spotifyCall("GET", "/v1/me/player/devices", nil, http, tokens, function(_, devices)
+        local id = desk.findDeviceId(devices, cfg.spotify.myDevice)
+        if not id then return say("Spotify is not running here") end
+        desk.spotifyCall("PUT", "/v1/me/player", { device_ids = { id }, play = true }, http, tokens,
+          function(s)
+            if s == 200 or s == 202 or s == 204 then alert("Music moved to " .. cfg.me)
+            else say("Spotify transfer failed (" .. tostring(s) .. ")") end
+          end)
+      end)
+    end)
+  end
+  if manual then return proceed(nil) end
+  state.ddc.get(VCP_PXP, function(a5)
+    if a5 == nil then return proceed(nil) end  -- unknown blocks the automatic path
+    proceed(a5 ~= 0)
+  end)
+end
+
 function desk.start(cfg)
   state.cfg = cfg
   state.ddc = desk.ddcAdapter(cfg.display)
+  state.http = desk.httpAdapter()
+  state.tokens = desk.tokenStore(cfg)
   for _, hk in ipairs(state.hotkeys) do hk:delete() end
   local mods = { "ctrl", "alt", "cmd" }
   state.hotkeys = {
     hs.hotkey.bind(mods, "M", desk.switch),
     hs.hotkey.bind(mods, "P", desk.pbpToggle),
+    hs.hotkey.bind(mods, "S", function() desk.musicHere(true) end),
   }
+  if state.usb then state.usb:stop() end
+  state.trigger = desk.triggerState(hs.timer.secondsSinceEpoch())
+  state.usb = hs.usb.watcher.new(function(ev)
+    if ev.eventType ~= "added" then return end
+    local now = hs.timer.secondsSinceEpoch()
+    if desk.onUsbAdded(state.trigger, now, desk.matchesKvm(ev, cfg.kvmDevices)) == "schedule" then
+      hs.timer.doAfter(DELAY, function() desk.musicHere(false) end)
+    end
+  end):start()
   return desk
 end
 

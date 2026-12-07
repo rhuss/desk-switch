@@ -166,6 +166,16 @@ local s3, d3b = call(h3, t3)
 eq(s3, 204, "204 passes through")
 eq(d3b, nil, "204 has no body")
 
+-- USB trigger debounce
+local st = desk.triggerState(1000)
+eq(desk.onUsbAdded(st, 1005, true), "ignore", "within 10 s of start")
+eq(desk.onUsbAdded(st, 1020, true), "schedule", "first match after start window")
+eq(desk.onUsbAdded(st, 1020.5, true), "ignore", "burst: second device")
+eq(desk.onUsbAdded(st, 1021, true), "ignore", "burst: third device")
+eq(desk.onUsbAdded(st, 1025, true), "ignore", "still in quiet period")
+eq(desk.onUsbAdded(st, 1040, true), "schedule", "next switch later")
+eq(desk.onUsbAdded(st, 1060, false), "ignore", "non-matching device")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result
