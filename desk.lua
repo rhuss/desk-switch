@@ -44,6 +44,12 @@ local PBP_ON, PXP_OFF, PBP_INPUTS = 512, 0, 4401   -- 4401 = 0x1131: Thunderbolt
 
 function desk.pbpPlan(a5, cfg)
   if a5 == 0 then
+    if cfg.pbpStartFrom then
+      -- Starting PBP while the HDMI input is shown makes the P40w-20 report a
+      -- "PBP error" and show HDMI on both halves; starting from the
+      -- Thunderbolt input works. So switch there first (the KVM follows).
+      return { { VCP_INPUT, cfg.pbpStartFrom, 4 }, { VCP_PXP, PBP_ON, 3 }, { VCP_INPUT, PBP_INPUTS, 0 } }
+    end
     return { { VCP_PXP, PBP_ON, 2 }, { VCP_INPUT, PBP_INPUTS, 0 } }
   end
   -- Input first, then PBP off: otherwise the monitor falls back to HDMI.
@@ -61,9 +67,15 @@ end
 -- vcp; a mismatch gets one rewrite. done(ok, details) is called once.
 function desk.runPlan(plan, ddc, done)
   local i = 0
+  -- verify only the last value written to each vcp (in order of first write)
+  local final, order = {}, {}
+  for _, s in ipairs(plan) do
+    if final[s[1]] == nil then order[#order + 1] = s[1] end
+    final[s[1]] = s[2]
+  end
   local function verify(k)
-    if k > #plan then return done(true, "verified") end
-    local vcp, value = plan[k][1], plan[k][2]
+    if k > #order then return done(true, "verified") end
+    local vcp, value = order[k], final[order[k]]
     ddc.get(vcp, function(got)
       if got == value then return verify(k + 1) end
       ddc.set(vcp, value, function()
@@ -305,7 +317,9 @@ function desk.pbpToggle()
   ddc.get(VCP_PXP, function(a5)
     if a5 == nil then return alert("Could not read the monitor state") end
     desk.runPlan(desk.pbpPlan(a5, cfg), ddc, function(ok, details)
-      if ok then alert(a5 == 0 and "PBP on" or "PBP off") else alert("PBP failed: " .. details) end
+      if not ok then return alert("PBP failed: " .. details) end
+      if a5 ~= 0 then return alert("PBP off") end
+      alert(cfg.pbpStartFrom and "PBP on (keyboard is on the other Mac: double Shift)" or "PBP on")
     end)
   end)
 end

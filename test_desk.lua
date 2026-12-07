@@ -176,6 +176,23 @@ eq(desk.onUsbAdded(st, 1025, true), "ignore", "still in quiet period")
 eq(desk.onUsbAdded(st, 1040, true), "schedule", "next switch later")
 eq(desk.onUsbAdded(st, 1060, false), "ignore", "non-matching device")
 
+-- PBP start via the other input (HDMI side workaround)
+local cfgT = { me = "trurl", myInput = 0x11, otherInput = 0x31, pbpStartFrom = 0x31,
+  spotify = { myDevice = "rhuss-mac", otherDevice = "pirx" } }
+local onT = desk.pbpPlan(0, cfgT)
+eq(#onT, 3, "PBP on via pirx input: three steps")
+stepEq(onT[1], 0x60, 0x31, 4, "PBP on via pirx: step 1 switch input")
+stepEq(onT[2], 0xA5, 512, 3, "PBP on via pirx: step 2 PBP on")
+stepEq(onT[3], 0x60, 4401, 0, "PBP on via pirx: step 3 halves")
+local offT = desk.pbpPlan(512, cfgT)
+stepEq(offT[1], 0x60, 0x11, 2, "PBP off on trurl lands on HDMI")
+
+-- runPlan verifies only the last value written per vcp
+local d5 = fakeDdc()
+eq(run(desk.pbpPlan(0, cfgT), d5), true, "PBP on via pirx succeeds")
+eq(d5.values[0x60], 4401, "final inputs stay 0x1131")
+eq(d5.count(0x60), 2, "no rewrite of the intermediate 0x31")
+
 local result = "ok " .. n
 if arg and arg[0] then print(result) end
 return result
