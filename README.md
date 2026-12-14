@@ -4,6 +4,7 @@ Hammerspoon module for two Macs that share one Lenovo ThinkVision P40w-20 with i
 
 - one hotkey to switch the monitor (and keyboard and mouse) to the other Mac,
 - one hotkey to turn picture-by-picture (PBP) on and off,
+- one hotkey to swap the left and right PBP halves,
 - Spotify playback that follows you to the Mac you switch to.
 
 Each Mac runs its own copy. The Macs never talk to each other: they talk to the monitor over DDC and to the Spotify Web API. That keeps it usable when the two Macs sit on separated networks (for example a work laptop behind its own firewall).
@@ -13,7 +14,8 @@ Each Mac runs its own copy. The Macs never talk to each other: they talk to the 
 | Keys | Action |
 |---|---|
 | ⌃⌥⌘M | Switch to the other Mac (full screen). Faster than the monitor's double-Shift eKVM hotkey. In PBP it only shows a hint: the keyboard moves between the halves with double Shift. |
-| ⌃⌥⌘P | PBP on (Thunderbolt left, HDMI right), or PBP off landing full screen on this Mac. |
+| ⌃⌥⌘P | PBP on (inputs from `pbpLeft`/`pbpRight`, default Thunderbolt left, HDMI right), or PBP off landing full screen on this Mac. |
+| ⌃⌥⌘T | Swap the left and right halves while PBP is on (the monitor menu's swap). |
 | ⌃⌥⌘S | Move Spotify playback to this Mac. The first time, this starts the Spotify login. |
 
 Automatic handoff: when keyboard and mouse arrive at a Mac in full-screen mode (hotkey or double Shift), and Spotify is playing on the other Mac, playback moves here about 3 seconds later. Paused music stays paused, music on a phone or speaker is never taken over, and nothing moves automatically while PBP is on.

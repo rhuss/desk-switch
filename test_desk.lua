@@ -70,6 +70,21 @@ eq(#sw, 1, "switch: one step")
 stepEq(sw[1], 0x60, 0x11, 0, "switch step")
 eq(desk.switchPlan(true, cfg), "alert", "switch refuses in PBP")
 
+-- PBP inputs from the config: value = right << 8 | left
+local cfgDP = { me = "pirx", myInput = 0x31, otherInput = 0x0F, display = "P40w", pbpLeft = 0x31, pbpRight = 0x0F }
+local onDP = desk.pbpPlan(0, cfgDP)
+stepEq(onDP[2], 0x60, 3889, 0, "PBP on with DisplayPort: inputs are 0x0F31")
+
+-- swapPlan: exchange the two halves while PBP is on
+local sp = desk.swapPlan(512, 3889)
+eq(#sp, 1, "swap: one step")
+stepEq(sp[1], 0x60, 12559, 0, "swap 0x0F31 to 0x310F")
+stepEq(desk.swapPlan(512, 12559)[1], 0x60, 3889, 0, "swap back 0x310F to 0x0F31")
+stepEq(desk.swapPlan(512, 4401)[1], 0x60, 12561, 0, "swap HDMI layout 0x1131 to 0x3111")
+eq(desk.swapPlan(0, 3889), "off", "swap refuses when PBP is off")
+eq(desk.swapPlan(nil, 3889), "unknown", "swap with unknown PBP state")
+eq(desk.swapPlan(512, nil), "unknown", "swap with unknown inputs")
+
 -- runPlan with a fake monitor
 local function fakeDdc(opts)
   opts = opts or {}
@@ -108,6 +123,12 @@ eq(d2.count(0x60), 2, "lost first write: exactly two 0x60 writes")
 local d3 = fakeDdc({ lose = { [0x60] = 99 } })
 eq(run(desk.pbpPlan(0, cfg), d3), false, "every 0x60 write lost: fails")
 eq(d3.count(0x60), 2, "every write lost: no third attempt")
+
+local d6 = fakeDdc()
+d6.values[0xA5], d6.values[0x60] = 512, 3889
+eq(run(desk.swapPlan(512, 3889), d6), true, "swap succeeds on the monitor")
+eq(d6.values[0x60], 12559, "swap: the monitor's inputs are exchanged")
+eq(d6.values[0xA5], 512, "swap: PBP stays on")
 
 local d4 = fakeDdc({ reportFail = true })
 eq(run(desk.switchPlan(false, cfg), d4), true, "write reports Failed. but took effect")

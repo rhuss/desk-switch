@@ -4,6 +4,8 @@ return {
   myInput = 0x31,             -- 0x31 Thunderbolt, 0x11 HDMI, 0x0F DisplayPort
   otherInput = 0x11,          -- the other Mac's input
   display = "P40w",           -- betterdisplaycli -nameLike
+  -- pbpLeft = 0x31,          -- PBP left half (default 0x31 Thunderbolt); same on both Macs
+  -- pbpRight = 0x11,         -- PBP right half (default 0x11 HDMI; 0x0F for DisplayPort)
   -- pbpStartFrom = 0x31,     -- HDMI side only: start PBP via this input (P40w-20 shows
   --                          -- "PBP error" when PBP starts while HDMI is on screen)
   spotify = {

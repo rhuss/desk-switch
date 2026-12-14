@@ -40,17 +40,25 @@ end
 
 -- Monitor plans: lists of { vcp, value, waitAfterSeconds }
 local VCP_INPUT, VCP_PXP = 0x60, 0xA5
-local PBP_ON, PXP_OFF, PBP_INPUTS = 512, 0, 4401   -- 4401 = 0x1131: Thunderbolt left, HDMI right
+local PBP_ON, PXP_OFF = 512, 0
+
+-- In PBP, VCP 0x60 holds both inputs: the right half in the high byte, the
+-- left half in the low byte (0x1131 = Thunderbolt left, HDMI right).
+-- Defaults keep the original Thunderbolt-left, HDMI-right layout.
+function desk.pbpInputs(cfg)
+  return ((cfg.pbpRight or 0x11) << 8) | (cfg.pbpLeft or 0x31)
+end
 
 function desk.pbpPlan(a5, cfg)
   if a5 == 0 then
+    local inputs = desk.pbpInputs(cfg)
     if cfg.pbpStartFrom then
       -- Starting PBP while the HDMI input is shown makes the P40w-20 report a
       -- "PBP error" and show HDMI on both halves; starting from the
       -- Thunderbolt input works. So switch there first (the KVM follows).
-      return { { VCP_INPUT, cfg.pbpStartFrom, 4 }, { VCP_PXP, PBP_ON, 3 }, { VCP_INPUT, PBP_INPUTS, 0 } }
+      return { { VCP_INPUT, cfg.pbpStartFrom, 4 }, { VCP_PXP, PBP_ON, 3 }, { VCP_INPUT, inputs, 0 } }
     end
-    return { { VCP_PXP, PBP_ON, 2 }, { VCP_INPUT, PBP_INPUTS, 0 } }
+    return { { VCP_PXP, PBP_ON, 2 }, { VCP_INPUT, inputs, 0 } }
   end
   -- Input first, then PBP off: otherwise the monitor falls back to HDMI.
   return { { VCP_INPUT, cfg.myInput, 2 }, { VCP_PXP, PXP_OFF, 0 } }
@@ -60,6 +68,14 @@ function desk.switchPlan(pbpOn, cfg)
   if pbpOn == nil then return "unknown" end
   if pbpOn then return "alert" end
   return { { VCP_INPUT, cfg.otherInput, 0 } }
+end
+
+-- Exchanges the left and right halves while PBP is on (the monitor menu's
+-- swap): writes VCP 0x60 back with its two bytes exchanged.
+function desk.swapPlan(a5, inputs)
+  if a5 == nil or inputs == nil then return "unknown" end
+  if a5 == 0 then return "off" end
+  return { { VCP_INPUT, ((inputs & 0xFF) << 8) | (inputs >> 8), 0 } }
 end
 
 -- Runs a plan through a ddc adapter {set(vcp, value, cb), get(vcp, cb), after(sec, fn)}.
@@ -359,6 +375,22 @@ function desk.pbpToggle()
   end)
 end
 
+-- Hotkey: exchange the left and right halves while PBP is on.
+function desk.pbpSwap()
+  local ddc = state.ddc
+  ddc.get(VCP_PXP, function(a5)
+    ddc.get(VCP_INPUT, function(inputs)
+      local plan = desk.swapPlan(a5, inputs)
+      if plan == "off" then return alert("PBP is off") end
+      if plan == "unknown" then return alert("Could not read the monitor state") end
+      desk.runPlan(plan, ddc, function(ok, details)
+        if not ok then return alert("Swap failed: " .. details) end
+        alert("PBP swapped")
+      end)
+    end)
+  end)
+end
+
 -- Moves Spotify playback to this Mac.
 -- manual = true (hotkey): from any other device, alerts on every outcome.
 -- manual = false (KVM switch): only from the other Mac, only full screen, quiet.
@@ -419,6 +451,7 @@ function desk.start(cfg)
   state.hotkeys = {
     hs.hotkey.bind(mods, "M", desk.switch),
     hs.hotkey.bind(mods, "P", desk.pbpToggle),
+    hs.hotkey.bind(mods, "T", desk.pbpSwap),
     hs.hotkey.bind(mods, "S", function() desk.musicHere(true) end),
   }
   if state.usb then state.usb:stop() end
